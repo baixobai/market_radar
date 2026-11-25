@@ -1,0 +1,19 @@
+# Python & Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*.swp
+*.swo
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# Runtime Database & Cached Reports
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.jsonl
+semantic_decision_report.json
+semantic_pain_engine.py
