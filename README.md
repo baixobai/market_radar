@@ -146,14 +146,35 @@ cp .env.example .env
   --title "n8n 客户 OAuth 一键授权代管工具" \
   --desc "独立开发者通过简化 Agency 给客户配置 Google OAuth 流程月入 $3k，但目前只支持手动贴 JSON"
 
-# Step 6 [L5 - 市场遥测]: 做出 MVP 投放后，记录真实点击、线索与首笔收款，完成资金闭环
+# Step 6 [L5 - 市场遥测与现金流闭环反哺]:
+# 6a. 测试期记录过程数据（状态保持 MVP_TESTING，不会误标为已收款）
 .venv/bin/python -u run.py telemetry \
   --cluster-id clu_n8n_xxxx \
   --mvp-name "n8n-oauth-bridge" \
-  --clicks 120 --leads 14 --paid 3 --revenue 147.0
+  --clicks 40 --leads 5
 
-# 查看当前所有插件及历史反思公理的半衰期有效权重
+# 6b. 收到真实付款，自动触发 L5 -> L4 高权重正向反哺（写入自有收款标杆锚点）
+.venv/bin/python -u run.py telemetry \
+  --cluster-id clu_n8n_xxxx \
+  --mvp-name "n8n-oauth-bridge" \
+  --clicks 120 --leads 14 --paid 3 --revenue 147.0 \
+  --notes "Agency 客户直接买单，最痛的是多客户 OAuth 过期静默中断" \
+  --auto-reflect
+
+# 6c. 若投放后零付费确认失败，标记 --failed 并触发 L5 -> L4 高权重负反馈防再踩坑
+.venv/bin/python -u run.py telemetry \
+  --cluster-id clu_obsidian_xxxx \
+  --mvp-name "vault-helper" \
+  --clicks 95 --leads 2 --paid 0 --revenue 0 \
+  --notes "大家只想要免费开源插件，不愿掏 $15" \
+  --failed --auto-reflect
+
+# 查看全局信号、候选机会与真实收款看板 / 查看插件半衰期有效权重
+.venv/bin/python -u run.py status
 .venv/bin/python -u run.py plugins
+
+# 黄金基准回归验收（检验最新反思规则是否提升判断且无退化）
+.venv/bin/python -u run.py eval --ecosystem n8n --golden-only
 ```
 
 ---

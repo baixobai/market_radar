@@ -1,0 +1,50 @@
+# Market Radar v2 外部化信号源配置（含信号源生命周期管理）
+#
+# status 说明：
+#   - active      : 当前主力验证通道，默认 run.py ingest 会采集
+#   - quarantined : 错误源 / 暂缓观察源，默认跳过；战略或插件变化后可用
+#                   `run.py ingest --include-quarantined` 或 `--status quarantined` 重筛
+#   - disabled    : 彻底关闭
+
+sources:
+  # ==================== 当前主力高现金流通道 (active) ====================
+  - id: n8n_discourse
+    adapter: discourse
+    ecosystem: n8n
+    status: active
+    base_url: https://community.n8n.io
+    pages: 3
+    enrich_top_n: 25
+    max_replies: 3
+
+  - id: n8n_github_issues
+    adapter: github_issues
+    ecosystem: n8n
+    status: active
+    repo: n8n-io/n8n
+    per_page: 50
+    enrich_top_n: 20
+    max_replies: 3
+
+  # ==================== 错误源 / 暂缓观察池 (quarantined) ====================
+  - id: cursor_discourse
+    adapter: discourse
+    ecosystem: Cursor
+    status: quarantined
+    quarantine_reason: "以个人开发者抱怨官方周更Bug、配额与模型波动为主，官方随时修补，第三方外围工具生命周期短、付费意愿偏弱"
+    revisit_when: "当切换为个人效率快节奏商业插件，或 Cursor 生态出现稳定的团队合规/企业审计外围需求时重筛"
+    base_url: https://forum.cursor.com
+    pages: 3
+    enrich_top_n: 15
+    max_replies: 3
+
+  - id: obsidian_discourse
+    adapter: discourse
+    ecosystem: Obsidian
+    status: quarantined
+    quarantine_reason: "开源免费插件文化极重，普通个人用户普遍期望社区免费插件，不愿为第三方工具付费"
+    revisit_when: "当聚焦企业知识库合规/团队协同同步，或已验证出同类高客单价收费标杆时重筛"
+    base_url: https://forum.obsidian.md
+    pages: 3
+    enrich_top_n: 15
+    max_replies: 3
