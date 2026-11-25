@@ -10,10 +10,9 @@ __pycache__/
 .env.*
 !.env.example
 
-# Runtime Database & Cached Reports
+# Runtime Database, Audit Logs & Archived Prototypes
 data/*.db
 data/*.db-wal
 data/*.db-shm
 data/*.jsonl
-semantic_decision_report.json
-semantic_pain_engine.py
+archive/

@@ -23,6 +23,7 @@ sources:
     status: active
     repo: n8n-io/n8n
     per_page: 50
+    query_extra: "-label:bug"
     enrich_top_n: 20
     max_replies: 3
 

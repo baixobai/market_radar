@@ -51,9 +51,21 @@
 
 ---
 
-## 3. 目录与存储架构
+## 3. 目录与分层依赖架构
 
-* `/work/test_progs/market_radar/data/radar.db`：SQLite WAL 单文件状态库，存储原始信号、1024 维 `float32` 向量 BLOB 缓存、增量聚类状态、双轨评估历史、校准记忆库及 MVP 市场遥测数据。
-* `/work/test_progs/market_radar/plugins/commercial/*.yaml`：可插拔商业流派策略库（内置 `b2b_micro_saas`、`indie_cashflow`）。
-* `/work/test_progs/market_radar/plugins/technical/*.yaml`：可插拔技术护城河武器库（内置 `reverse_engineering`、`high_concurrency`）。
-* `/work/test_progs/market_radar/data/evolution.jsonl`：插件策略每次演化的 Append-Only 审计日志，支持溯源与回滚。
+```text
+run.py (薄 CLI 入口)
+  └── core/cli/          (parser, inspect, commands)
+        ├── core/collect/   (adapters, screener, enricher)
+        ├── core/cluster/   (metrics, clusterer)
+        ├── core/evaluate/  (plugins, evaluator)
+        └── core/evolve/    (reflector)
+              └── core/storage/  (database, vectors, signal_store, cluster_store, feedback_store, repository)
+                    └── core/common/ (config, schema, http, llm, decision_client)
+```
+
+* `config/sources.yaml`：信号源配置及 `active` / `quarantined`（错误暂缓源）/ `disabled` 生命周期管理。
+* `data/radar.db`：SQLite WAL 单文件状态库，存储原始信号、1024 维 `float32` 向量 BLOB 缓存、聚类与商业意图分、双轨评估历史、轨道隔离校准记忆库及 L5 市场遥测数据。
+* `plugins/commercial/*.yaml`：可插拔商业流派策略库（`b2b_micro_saas`、`indie_cashflow`）。
+* `plugins/technical/*.yaml`：可插拔技术护城河武器库（`b2b_ops_sidecar`、`reverse_engineering`、`high_concurrency`）。
+* `data/evolution.jsonl`：插件策略每次演化的 Append-Only 审计日志，支持溯源与回滚。

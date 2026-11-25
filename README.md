@@ -73,31 +73,30 @@
 
 ## 4. 目录结构与模块职责
 
+详见工程规范 [ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md)，全项目按单向依赖收敛为 4 个业务阶段 + 3 个基础支撑包，所有核心模块严格控制在 300 行以内：
+
 ```text
 market_radar/
+├── run.py                          # 薄 CLI 启动入口 (46 行)
+├── requirements.txt                # Python 依赖清单
+├── .env.example                    # 环境变量配置模板
+├── config/
+│   └── sources.yaml                # 信号源生命周期配置 (active / quarantined / disabled)
 ├── core/
-│   ├── schema.py          # 全链路强类型契约 (SignalEvent, CommercialVerdict, TechnicalVerdict 等)
-│   ├── storage.py         # SQLite WAL 持久化引擎 + 内存 Float32 向量矩阵点积检索
-│   ├── adapters.py        # L1 信号源适配器注册表 (discourse, github_issues, manual_benchmark)
-│   ├── cluster_engine.py  # L2 向量缓存 + Ward 层次聚类 + 负样本噪点前置屏蔽
-│   ├── plugin_manager.py  # 双轨策略插件加载器、半衰期权重衰减与 evolution.jsonl 审计日志
-│   ├── evaluator.py       # L3 双轨盲测调度内核与短板乘法评分器
-│   └── reflector.py       # L4 元反思进化器（将人工判断转化为通用公理与语义免疫记忆）
+│   ├── cli/                        # CLI 参数解析 (parser.py)、看板输出 (inspect.py)、管线调度 (commands.py)
+│   ├── common/                     # 基础设施：config.py / schema.py / http.py / llm.py / decision_client.py
+│   ├── storage/                    # 数据层：database.py / vectors.py / signal_store.py / cluster_store.py / feedback_store.py / repository.py
+│   ├── collect/                    # 阶段 1：adapters.py / screener.py (高置信>=0.75) / enricher.py (精准补抓)
+│   ├── cluster/                    # 阶段 2：metrics.py (零正则纯数学) / clusterer.py (纯净聚类 + 旧簇归档)
+│   ├── evaluate/                   # 阶段 3：plugins.py (半衰期插件存储) / evaluator.py (双轨正交并发评估)
+│   └── evolve/                     # 阶段 4：reflector.py (人工纠偏、外部标杆与 L5 现金流反哺)
 ├── plugins/
-│   ├── commercial/        # 可插拔商业分析流派库
-│   │   ├── b2b_micro_saas.yaml      # B2B 高客单价交付与 Agency 业务流派（默认）
-│   │   └── indie_cashflow.yaml      # C 端/个人创作者高频快节奏现金流流派
-│   └── technical/         # 可插拔技术护城河武器库
-│       ├── reverse_engineering.yaml # 本地存储/IPC/私有协议逆向穿透武器（默认）
-│       └── high_concurrency.yaml    # 高并发、分布式一致性与极端稳定性架构武器
-├── docs/
-│   └── ARCHITECTURE.md    # 详细控制论状态机与公式设计说明
-├── data/                  # 运行期数据目录（已加入 .gitignore，不入库）
-│   ├── radar.db           # SQLite 核心状态与向量缓存库
-│   └── evolution.jsonl    # 插件策略每次演化的审计日志
-├── run.py                 # 统一 CLI 调度入口
-├── .env.example           # 环境变量配置模板
-└── README.md              # 本文档
+│   ├── commercial/                 # b2b_micro_saas.yaml, indie_cashflow.yaml
+│   └── technical/                  # b2b_ops_sidecar.yaml, reverse_engineering.yaml, high_concurrency.yaml
+├── tests/                          # 离线确定性单测 (test_collect.py / test_closed_loop.py)
+├── docs/                           # ARCHITECTURE.md & ENGINEERING_STANDARDS.md
+├── data/                           # 运行期数据目录（已加入 .gitignore：radar.db、evolution.jsonl）
+└── archive/                        # 历史原型归档（已加入 .gitignore：v1_prototype/）
 ```
 
 ---
