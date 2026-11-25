@@ -22,15 +22,33 @@ def _parse_created_age_days(ts: Optional[str], now: datetime) -> Optional[float]
         return None
 
 
+def count_unique_authors(items: List[Dict[str, Any]]) -> int:
+    """统计簇内独立发帖作者数，防止单个博主/引流号连续发问制造“群体共振”假象"""
+    known = {
+        (it.get("author_hint") or "").strip().lower()
+        for it in items
+        if (it.get("author_hint") or "").strip()
+    }
+    unknown = sum(1 for it in items if not (it.get("author_hint") or "").strip())
+    return max(1, len(known) + unknown)
+
+
 def compute_velocity_score(items: List[Dict[str, Any]], now: Optional[datetime] = None) -> float:
-    """基于时间新鲜度与互动增速计算需求动量（近期高活跃痛点得分高于陈年旧帖）"""
+    """基于时间新鲜度、互动增速与独立作者覆盖率计算需求动量（防单人刷屏虚高）"""
     now = now or datetime.now(timezone.utc)
+    # 同一作者在同簇内只取互动最高的一帖计入动量，避免单人连发脑洞帖刷榜
+    best_by_author: Dict[str, Dict[str, Any]] = {}
+    for idx, item in enumerate(items):
+        author = (item.get("author_hint") or "").strip().lower() or f"__anon_{idx}"
+        prev = best_by_author.get(author)
+        if prev is None or (item.get("views", 0) + item.get("replies", 0) * 30) > (prev.get("views", 0) + prev.get("replies", 0) * 30):
+            best_by_author[author] = item
+
     momentum = 0.0
-    for item in items:
+    for item in best_by_author.values():
         engagement = 1.0 + item.get("replies", 0) * 3.0 + item.get("likes", 0) * 2.0 + math.log1p(max(0, item.get("views", 0)))
         age_days = _parse_created_age_days(item.get("created_at"), now)
         if age_days is not None:
-            # 30 天半衰期新鲜度加权，防止两年前的老帖主导当前动量
             freshness = math.pow(0.5, age_days / 30.0)
             momentum += (engagement / math.pow(age_days + 1.0, 0.35)) * (0.35 + 0.65 * freshness)
         else:
@@ -170,13 +188,16 @@ class SemanticClusterEngine:
 
             total_views = sum(i["views"] for i in items)
             total_replies = sum(i["replies"] for i in items)
+            unique_authors = count_unique_authors(items)
             velocity_score = compute_velocity_score(items, now=now)
-            heat_score = round(len(items) * 40 + (total_views * 0.04) + (total_replies * 5) + velocity_score * 2.0, 1)
+            # 按独立作者数而非原始帖数计算规模共振分，遏制单个引流号连发多帖刷榜
+            heat_score = round(unique_authors * 40 + (total_views * 0.04) + (total_replies * 5) + velocity_score * 2.0, 1)
 
             cluster_record = {
                 "cluster_id": cid,
                 "ecosystem": ecosystem,
                 "topic_count": len(items),
+                "unique_authors": unique_authors,
                 "total_views": total_views,
                 "total_replies": total_replies,
                 "heat_score": heat_score,

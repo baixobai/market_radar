@@ -223,8 +223,8 @@ def main():
             print(f"[L2 Cluster] {args.ecosystem}: 生成 {len(clusters)} 个有效待评估簇")
             for c in clusters[:10]:
                 print(
-                    f"  - {c['cluster_id']} [{c['status']}] | 帖:{c['topic_count']} | 阅:{c['total_views']} | "
-                    f"动量:{c['velocity_score']} | {c['representative_title'][:70]}"
+                    f"  - {c['cluster_id']} [{c['status']}] | 帖:{c['topic_count']}(作者:{c.get('unique_authors', c['topic_count'])}) | "
+                    f"阅:{c['total_views']} | 动量:{c['velocity_score']} | {c['representative_title'][:65]}"
                 )
 
         elif args.cmd == "eval":
@@ -239,7 +239,8 @@ def main():
 
             results = []
             failures = 0
-            for c in clusters:
+            total = len(clusters)
+            for idx, c in enumerate(clusters, 1):
                 try:
                     ev = evaluator.evaluate_cluster(
                         c,
@@ -247,9 +248,13 @@ def main():
                         technical_plugin=args.tech_plugin,
                     )
                     results.append(ev)
+                    print(
+                        f"  [进度 {idx}/{total}] {ev['cluster_id']} -> {ev['verdict_status']} "
+                        f"(综合分={ev['final_score']} | 付费={ev['commercial']['willingness_to_pay_score']} | 壁垒={ev['technical']['moat_score']})"
+                    )
                 except Exception as e:
                     failures += 1
-                    print(f"[L3 Eval] 评估跳过 {c['cluster_id']}: {e}")
+                    print(f"  [进度 {idx}/{total}] 评估跳过 {c['cluster_id']}: {e}")
 
             results.sort(key=lambda x: x["final_score"], reverse=True)
             print(

@@ -97,6 +97,11 @@ def fetch_discourse(
             data = client.get_json(url)
             if not isinstance(data, dict):
                 break
+            user_map = {
+                u.get("id"): u.get("username", "")
+                for u in (data.get("users") or [])
+                if u.get("id") is not None
+            }
             topics = data.get("topic_list", {}).get("topics", [])
             if not topics:
                 break
@@ -106,10 +111,13 @@ def fetch_discourse(
                 tid = str(t["id"])
                 sid = make_id(f"disc_{ecosystem.lower()}", tid)
                 topic_id_map[sid] = tid
+                posters = t.get("posters") or []
+                op_username = user_map.get(posters[0].get("user_id"), "") if posters else ""
                 events[sid] = SignalEvent(
                     signal_id=sid,
                     source="discourse",
                     ecosystem=ecosystem,
+                    author_hint=op_username,
                     title=t.get("title", ""),
                     content=clean_html_to_text(t.get("excerpt") or ""),
                     url=f"{base}/t/{t.get('slug')}/{tid}",
@@ -189,19 +197,26 @@ def fetch_github_issues(
     client = http_client or HttpClient(min_interval_sec=0.3 if has_token else 0.8)
     effective_top_n = enrich_top_n if has_token else min(enrich_top_n, 15)
 
-    url = f"https://api.github.com/repos/{repo}/issues"
+    # 使用 GitHub Search API 严格限定 is:issue，避免 /repos/{repo}/issues 混入大量 PR 导致结果几乎为空
+    url = "https://api.github.com/search/issues"
     data = client.get_json(
         url,
         headers=headers,
-        params={"state": "open", "sort": "comments", "direction": "desc", "per_page": per_page},
+        params={
+            "q": f"repo:{repo} is:issue is:open",
+            "sort": "comments",
+            "order": "desc",
+            "per_page": min(per_page, 100),
+        },
     )
-    if not isinstance(data, list):
+    items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else None)
+    if not isinstance(items, list):
         print(f"  [Adapter:github_issues] {repo}: 未获取到数据（可检查网络或在 .env 配置 GITHUB_TOKEN 提升限额）")
         return []
 
     events: List[SignalEvent] = []
     issue_num_map: Dict[str, str] = {}
-    for item in data:
+    for item in items:
         if "pull_request" in item:
             continue
         num = str(item["number"])

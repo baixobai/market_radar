@@ -76,6 +76,7 @@ class RadarStorage:
             cluster_id TEXT PRIMARY KEY,
             ecosystem TEXT NOT NULL,
             topic_count INTEGER DEFAULT 1,
+            unique_authors INTEGER DEFAULT 1,
             total_views INTEGER DEFAULT 0,
             total_replies INTEGER DEFAULT 0,
             heat_score REAL DEFAULT 0.0,
@@ -138,6 +139,7 @@ class RadarStorage:
         """幂等补齐旧版本数据库缺少的字段，确保平滑升级"""
         migrations = [
             ("clusters", "expected_verdict", "TEXT DEFAULT NULL"),
+            ("clusters", "unique_authors", "INTEGER DEFAULT 1"),
             ("calibration_memory", "track", "TEXT DEFAULT 'both'"),
             ("mvp_telemetry", "outcome", "TEXT DEFAULT 'TESTING'"),
             ("mvp_telemetry", "reflected", "INTEGER DEFAULT 0"),
@@ -162,12 +164,15 @@ class RadarStorage:
                 SET views = MAX(views, ?),
                     replies = MAX(replies, ?),
                     likes = MAX(likes, ?),
+                    author_hint = CASE WHEN LENGTH(?) > LENGTH(author_hint) THEN ? ELSE author_hint END,
                     content = CASE WHEN LENGTH(?) > LENGTH(content) THEN ? ELSE content END
                 WHERE signal_id = ?
             """, (
                 sig.get("views", 0),
                 sig.get("replies", 0),
                 sig.get("likes", 0),
+                sig.get("author_hint", ""),
+                sig.get("author_hint", ""),
                 sig.get("content", ""),
                 sig.get("content", ""),
                 sig["signal_id"],
@@ -306,12 +311,13 @@ class RadarStorage:
 
         self.conn.execute("""
             INSERT OR REPLACE INTO clusters (
-                cluster_id, ecosystem, topic_count, total_views, total_replies,
+                cluster_id, ecosystem, topic_count, unique_authors, total_views, total_replies,
                 heat_score, velocity_score, representative_title, sample_json,
                 status, expected_verdict, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            c["cluster_id"], c["ecosystem"], c["topic_count"], c["total_views"], c["total_replies"],
+            c["cluster_id"], c["ecosystem"], c["topic_count"], c.get("unique_authors", c["topic_count"]),
+            c["total_views"], c["total_replies"],
             c["heat_score"], c.get("velocity_score", 1.0), c["representative_title"],
             json.dumps(c["sample_topics"], ensure_ascii=False),
             status, expected_verdict, utc_now()

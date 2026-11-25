@@ -1,6 +1,8 @@
 import unittest
+from datetime import datetime, timezone
 
 from core.adapters import fetch_discourse, fetch_github_issues
+from core.cluster_engine import compute_velocity_score, count_unique_authors
 from core.config import load_sources_config
 from core.fetch_utils import ThreadReply, clean_html_to_text, format_enriched_content
 
@@ -51,10 +53,14 @@ class TestIngestionAndSourceLifecycle(unittest.TestCase):
         base = "https://community.n8n.io"
         routes = {
             f"{base}/top.json?period=monthly&page=0": {
+                "users": [
+                    {"id": 1, "username": "agency_owner"},
+                    {"id": 2, "username": "beginner_user"},
+                ],
                 "topic_list": {
                     "topics": [
-                        {"id": 101, "slug": "oauth-pain", "title": "OAuth expires", "views": 5000, "posts_count": 30, "like_count": 20, "created_at": "2026-11-20T00:00:00Z"},
-                        {"id": 102, "slug": "minor-q", "title": "Simple question", "views": 50, "posts_count": 1, "like_count": 0, "created_at": "2026-11-20T00:00:00Z"},
+                        {"id": 101, "slug": "oauth-pain", "title": "OAuth expires", "views": 5000, "posts_count": 30, "like_count": 20, "posters": [{"user_id": 1}], "created_at": "2026-11-20T00:00:00Z"},
+                        {"id": 102, "slug": "minor-q", "title": "Simple question", "views": 50, "posts_count": 1, "like_count": 0, "posters": [{"user_id": 2}], "created_at": "2026-11-20T00:00:00Z"},
                     ]
                 }
             },
@@ -83,7 +89,9 @@ class TestIngestionAndSourceLifecycle(unittest.TestCase):
         self.assertNotIn(f"{base}/t/102.json", client.requested_urls)
 
         ev101 = next(e for e in events if e.title == "OAuth expires")
+        ev102 = next(e for e in events if e.title == "Simple question")
         self.assertEqual(ev101.author_hint, "agency_owner")
+        self.assertEqual(ev102.author_hint, "beginner_user")
         self.assertIn("25 clients lose Google OAuth", ev101.content)
         self.assertIn("[赞:12|@dev_a]", ev101.content)
 
@@ -102,24 +110,27 @@ class TestIngestionAndSourceLifecycle(unittest.TestCase):
     def test_github_issues_enrichment_filters_prs_and_bots(self):
         repo = "n8n-io/n8n"
         routes = {
-            f"https://api.github.com/repos/{repo}/issues": [
-                {
-                    "number": 9001,
-                    "title": "Need webhook queue dead-letter replay",
-                    "body": "Production webhooks get lost during Redis restart.",
-                    "html_url": f"https://github.com/{repo}/issues/9001",
-                    "comments": 42,
-                    "reactions": {"total_count": 88},
-                    "user": {"login": "ops_lead"},
-                    "created_at": "2026-10-01T00:00:00Z",
-                },
-                {
-                    "number": 9002,
-                    "title": "PR should be ignored",
-                    "pull_request": {"url": "..."},
-                    "comments": 100,
-                },
-            ],
+            "https://api.github.com/search/issues": {
+                "total_count": 2,
+                "items": [
+                    {
+                        "number": 9001,
+                        "title": "Need webhook queue dead-letter replay",
+                        "body": "Production webhooks get lost during Redis restart.",
+                        "html_url": f"https://github.com/{repo}/issues/9001",
+                        "comments": 42,
+                        "reactions": {"total_count": 88},
+                        "user": {"login": "ops_lead"},
+                        "created_at": "2026-10-01T00:00:00Z",
+                    },
+                    {
+                        "number": 9002,
+                        "title": "PR should be ignored",
+                        "pull_request": {"url": "..."},
+                        "comments": 100,
+                    },
+                ],
+            },
             f"https://api.github.com/repos/{repo}/issues/9001/comments": [
                 {"user": {"login": "github-actions[bot]"}, "body": "Stale issue auto message", "reactions": {"total_count": 50}},
                 {"user": {"login": "cto_real"}, "body": "We lost 300 paid orders due to silent webhook drops, would pay for an external replay gateway.", "reactions": {"total_count": 31}},
@@ -139,6 +150,23 @@ class TestIngestionAndSourceLifecycle(unittest.TestCase):
         self.assertIn("Production webhooks get lost", ev.content)
         self.assertIn("[赞:31|@cto_real]", ev.content)
         self.assertNotIn("github-actions[bot]", ev.content)
+
+    def test_unique_authors_prevents_single_author_inflation(self):
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        single_author_spam = [
+            {"author_hint": "MarcusLoopSpec", "views": 200, "replies": 20, "likes": 10, "created_at": now_iso},
+            {"author_hint": "MarcusLoopSpec", "views": 180, "replies": 18, "likes": 8, "created_at": now_iso},
+            {"author_hint": "MarcusLoopSpec", "views": 150, "replies": 15, "likes": 5, "created_at": now_iso},
+        ]
+        multi_victim = [
+            {"author_hint": "victim_1", "views": 200, "replies": 20, "likes": 10, "created_at": now_iso},
+            {"author_hint": "victim_2", "views": 180, "replies": 18, "likes": 8, "created_at": now_iso},
+            {"author_hint": "victim_3", "views": 150, "replies": 15, "likes": 5, "created_at": now_iso},
+        ]
+        self.assertEqual(count_unique_authors(single_author_spam), 1)
+        self.assertEqual(count_unique_authors(multi_victim), 3)
+        self.assertGreater(compute_velocity_score(multi_victim, now), compute_velocity_score(single_author_spam, now) * 2)
 
 
 if __name__ == "__main__":

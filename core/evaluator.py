@@ -1,4 +1,5 @@
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional
 from openai import OpenAI
 from core.config import call_structured_llm
@@ -60,15 +61,17 @@ class OrthogonalEvaluator:
         ecosystem = cluster["ecosystem"]
         samples_text = "\n".join(
             [
-                f"- [来源:{t.get('source', '')} | 浏览:{t['views']}, 回复:{t['replies']}, 赞:{t.get('likes', 0)} | 链接:{t.get('url', '')}] "
+                f"- [作者:@{t.get('author_hint') or 'unknown'} | 来源:{t.get('source', '')} | "
+                f"浏览:{t['views']}, 回复:{t['replies']}, 赞:{t.get('likes', 0)} | 链接:{t.get('url', '')}] "
                 f"{t['title']}\n  {t['content'][:900]}"
                 for t in cluster["sample_topics"]
             ]
         )
+        unique_authors = cluster.get("unique_authors", cluster["topic_count"])
         base_context = (
             f"目标生态: {ecosystem}\n"
-            f"需求簇规模: {cluster['topic_count']} 帖 | 总浏览: {cluster['total_views']} | "
-            f"总回复: {cluster['total_replies']} | 动量: {cluster.get('velocity_score', 1.0)}\n"
+            f"需求簇规模: {cluster['topic_count']} 帖 (独立发帖作者: {unique_authors} 人) | "
+            f"总浏览: {cluster['total_views']} | 总回复: {cluster['total_replies']} | 动量: {cluster.get('velocity_score', 1.0)}\n"
             f"代表样本:\n{samples_text}"
         )
 
@@ -87,14 +90,6 @@ class OrthogonalEvaluator:
             + "mvp_effort_days (int 1-90), distribution_channel (str), "
             + "reachability_score (int 1-10), first_100_users_playbook (str)。"
         )
-        comm_verdict = call_structured_llm(
-            client=self.client,
-            model=self.decision_model,
-            system_prompt=comm_sys,
-            user_prompt=f"请从纯商业现金流与冷启动获客通道视角审计以下需求簇：\n{base_context}",
-            schema_cls=CommercialVerdict,
-            temperature=0.1,
-        )
 
         # ---------------- 轨道 B：纯粹技术护城河与架构稳定性评估 ----------------
         tech_sys = (
@@ -103,18 +98,36 @@ class OrthogonalEvaluator:
             + "必须输出严格合法 JSON，字段: penetration_layer (str), moat_score (int 1-10), "
             + "interface_stability_score (int 1-10), technical_architecture_hook (str), fragility_warning (str)。"
         )
-        tech_verdict = call_structured_llm(
-            client=self.client,
-            model=self.decision_model,
-            system_prompt=tech_sys,
-            user_prompt=f"请从技术架构壁垒与工程可维护性视角评估以下需求簇：\n{base_context}",
-            schema_cls=TechnicalVerdict,
-            temperature=0.1,
-        )
+
+        # 双轨正交并发调用，单簇评估耗时直接减半
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_comm = pool.submit(
+                call_structured_llm,
+                self.client,
+                self.decision_model,
+                comm_sys,
+                f"请从纯商业现金流与冷启动获客通道视角审计以下需求簇：\n{base_context}",
+                CommercialVerdict,
+                0.1,
+            )
+            fut_tech = pool.submit(
+                call_structured_llm,
+                self.client,
+                self.decision_model,
+                tech_sys,
+                f"请从技术架构壁垒与工程可维护性视角评估以下需求簇：\n{base_context}",
+                TechnicalVerdict,
+                0.1,
+            )
+            comm_verdict = fut_comm.result()
+            tech_verdict = fut_tech.result()
 
         # ---------------- 二维正交短板乘法裁决律（含快现金流周期因子） ----------------
-        if not comm_verdict.is_valid_pain or comm_verdict.is_vendor_bug_or_outage:
+        if comm_verdict.is_vendor_bug_or_outage:
             verdict_status = "DISCARD_VENDOR_BUG"
+            final_score = 0.0
+        elif not comm_verdict.is_valid_pain:
+            verdict_status = "DISCARD_INVALID_PAIN"
             final_score = 0.0
         elif comm_verdict.willingness_to_pay_score < 6:
             verdict_status = "DISCARD_LOW_WTP"
