@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openai import OpenAI
 
-from core.common.llm import call_structured_llm
+from core.common.clients import call_structured_llm
 from core.common.schema import (
     CommercialVerdict,
     MemoryType,

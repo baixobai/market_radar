@@ -3,11 +3,21 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from core.collect.enricher import ThreadReply, enrich_top_signals
-from core.common.http import HttpClient, clean_html_to_text
+from core.common.clients import HttpClient, clean_html_to_text
 from core.common.schema import SignalEvent, SignalType
+
+
+@dataclass
+class ThreadReply:
+    """跨平台统一的回复抽象（Discourse / GitHub / Reddit / 评论区通用）。"""
+
+    author: str
+    likes: int
+    text: str
+
 
 AdapterFn = Callable[..., List[SignalEvent]]
 DetailFn = Callable[[SignalEvent, HttpClient], Tuple[str, List[ThreadReply]]]
@@ -35,7 +45,85 @@ def build_signal_id(prefix: str, raw_key: str) -> str:
     return f"{prefix}_{digest}"
 
 
-# ==================== Discourse 适配器与精准详情补抓 ====================
+# ==================== 通用正文与高赞回复编排 / 精选补抓 ====================
+
+def format_enriched_content(
+    body: str,
+    replies: Sequence[ThreadReply],
+    max_replies: int = 3,
+    max_body_chars: int = 900,
+    max_reply_chars: int = 320,
+    max_total_chars: int = 2000,
+) -> str:
+    """将任意平台的【主帖正文 + 回复列表】按赞数编排为统一高信息密度文本。"""
+    parts: List[str] = []
+    cleaned_body = clean_html_to_text(body)
+    if cleaned_body:
+        parts.append(f"[主帖正文] {cleaned_body[:max_body_chars]}")
+
+    valid_replies = [
+        ThreadReply(
+            author=(reply.author or "user").strip(),
+            likes=max(0, int(reply.likes or 0)),
+            text=clean_html_to_text(reply.text),
+        )
+        for reply in replies
+    ]
+    valid_replies = [reply for reply in valid_replies if len(reply.text) >= 12]
+    valid_replies.sort(key=lambda reply: (reply.likes, len(reply.text)), reverse=True)
+
+    top_replies = valid_replies[:max_replies]
+    if top_replies:
+        reply_lines = [
+            f"({index}) [赞:{reply.likes}|@{reply.author}] "
+            f"{reply.text[:max_reply_chars].replace(chr(10), ' ')}"
+            for index, reply in enumerate(top_replies, 1)
+        ]
+        parts.append("[高赞回复] " + " || ".join(reply_lines))
+
+    return "\n".join(parts).strip()[:max_total_chars]
+
+
+def compute_engagement_rank(signal: SignalEvent) -> float:
+    return float(signal.views) + float(signal.replies) * 40.0 + float(signal.likes) * 60.0
+
+
+def enrich_top_signals(
+    events: List[SignalEvent],
+    detail_fetcher: DetailFn,
+    http_client: HttpClient,
+    top_n: int = 20,
+    max_replies: int = 3,
+    skip_ids: Optional[Set[str]] = None,
+    preserve_order: bool = False,
+) -> int:
+    """精选深度补抓调度器：按预算仅对前 top_n 未跳过信号拉取详情并回填正文与高赞回复。"""
+    if top_n <= 0 or not events:
+        return 0
+
+    skipped = skip_ids or set()
+    candidates = [event for event in events if event.signal_id not in skipped]
+    if not preserve_order:
+        candidates.sort(key=compute_engagement_rank, reverse=True)
+
+    enriched_count = 0
+    for event in candidates[:top_n]:
+        try:
+            body, replies = detail_fetcher(event, http_client)
+            formatted = format_enriched_content(
+                body=body or event.content,
+                replies=replies,
+                max_replies=max_replies,
+            )
+            if formatted and len(formatted) > len(event.content):
+                event.content = formatted
+                enriched_count += 1
+        except Exception as error:
+            print(f"  [Enrich] 跳过异常 {event.signal_id}: {error}")
+    return enriched_count
+
+
+# ==================== Discourse 适配器与详情补抓 ====================
 
 def extract_discourse_likes(post: Dict[str, object]) -> int:
     actions = post.get("actions_summary")
@@ -144,7 +232,7 @@ def fetch_discourse(
     return events
 
 
-# ==================== GitHub Issues 适配器与精准评论补抓 ====================
+# ==================== GitHub Issues 适配器与评论补抓 ====================
 
 def build_github_headers() -> Dict[str, str]:
     headers = {"Accept": "application/vnd.github+json"}

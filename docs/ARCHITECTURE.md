@@ -54,14 +54,13 @@
 ## 3. 目录与分层依赖架构
 
 ```text
-run.py (薄 CLI 入口)
-  └── core/cli/          (parser, inspect, commands)
-        ├── core/collect/   (adapters, screener, enricher)
-        ├── core/cluster/   (metrics, clusterer)
-        ├── core/evaluate/  (plugins, evaluator)
-        └── core/evolve/    (reflector)
-              └── core/storage/  (database, vectors, signals, clusters, feedback, repository)
-                    └── core/common/ (config, schema, http, llm, decision)
+run.py (统一 CLI 入口)
+  ├── core/collect/   (adapters, screener)
+  ├── core/cluster/   (clusterer)
+  ├── core/evaluate/  (plugins, evaluator)
+  └── core/evolve/    (reflector)
+        └── core/storage/  (database, repository)
+              └── core/common/ (config, schema, clients)
 ```
 
 * `config/sources.yaml`：信号源配置及 `active` / `quarantined`（错误暂缓源）/ `disabled` 生命周期管理。

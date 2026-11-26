@@ -6,70 +6,57 @@
 
 ## 1. 架构分层与单向依赖铁律
 
-系统收敛为 **4 个业务阶段 + 3 个基础支撑包**，严禁跨层逆向依赖与循环引用：
+系统收敛为 **4 个业务阶段 + 2 个基础支撑包**，按高内聚职责组织，严禁过度切碎与逆向依赖：
 
 ```text
-run.py (薄入口)
-  └── core/cli/          # CLI 参数解析与命令分发（不承载核心业务算法）
-        ├── core/collect/   # 阶段 1：信号采集、高置信决策分诊、精准正文补抓
-        ├── core/cluster/   # 阶段 2：纯净痛点聚类、纯数学排序、旧簇归档
-        ├── core/evaluate/  # 阶段 3：可插拔策略编译、双轨正交深度终判、黄金回归
-        └── core/evolve/    # 阶段 4：人工反思、标杆拆解、L5 真实现金流反哺
-              │
-              ▼ （以上业务层仅可向下依赖）
-        core/storage/       # SQLite WAL 连接/迁移、向量检索、领域仓储（无业务推理逻辑）
-              │
-              ▼
-        core/common/        # 配置、契约/枚举、HTTP 客户端、LLM/SystemOne 协议客户端（零业务依赖）
+run.py (统一 CLI 调度入口，不含业务算法与原始 SQL)
+  ├── core/collect/   # 阶段 1：信号采集、高置信决策分诊、精准正文补抓
+  ├── core/cluster/   # 阶段 2：纯净痛点聚类、纯数学排序、旧簇归档
+  ├── core/evaluate/  # 阶段 3：可插拔策略编译、双轨正交深度终判、黄金回归
+  └── core/evolve/    # 阶段 4：人工反思、标杆拆解、L5 真实现金流反哺
+        │
+        ▼ （以上业务层仅可向下依赖）
+  core/storage/       # SQLite WAL 连接/迁移、向量检索、统一领域仓储（无业务推理逻辑）
+        │
+        ▼
+  core/common/        # 配置、契约/枚举、HTTP/LLM/SystemOne 外部协议客户端（零业务依赖）
 ```
 
 ### 依赖禁令
 1. `core/common/` **不得** import 任何其他 `core.*` 模块。
 2. `core/storage/` **只可**依赖 `core/common/`。
-3. `core/collect/` 中的抓取适配器（`adapters.py`）**不得**依赖 `core/storage/`（通过参数注入 `skip_enrich_ids` 与 `http_client` 实现解耦）。
-4. `core/cli/` 之外的任何模块**不得**直接解析 CLI 参数；`core/cli/` **不得**编写原始 SQL（全部经由 `RadarRepository` 调用）。
+3. `core/collect/adapters.py` **不得**依赖 `core/storage/`（通过参数注入 `skip_enrich_ids` 与 `http_client` 实现解耦）。
+4. `run.py` **不得**编写原始 SQL（全部经由 `RadarRepository` 调用）。
 
 ---
 
 ## 2. 目录与文件命名规范
 
-- **包名**：统一使用**单个简洁小写英文词**（`cli`、`common`、`storage`、`collect`、`cluster`、`evaluate`、`evolve`）。
-- **文件名**：统一 `snake_case`，控制在 **1~2 个精准名词**以内，**禁用**含义模糊或长短不一的混杂后缀（禁止混用 `*_utils`、`*_engine`、`*_manager`、`*_helper`）。
-- **单文件行数上限**：硬上限 **300 行**（建议 ≤ 250 行），超过即按职责拆分。
+- **包名**：统一使用**单个简洁小写英文词**（`common`、`storage`、`collect`、`cluster`、`evaluate`、`evolve`）。
+- **文件名**：统一**单个精准英文名词**（零下划线、无冗余后缀，不制造纯透传壳文件）。
+- **单文件行数上限**：硬上限 **1000 行**（建议按领域内聚度自然落在 150~600 行，只因职责边界拆分，不因凑行数机械切碎）。
 
 ### 标准目录映射
 
 ```text
 market_radar/
-├── run.py                          # 薄 CLI 启动入口 (<= 30 行)
+├── run.py                          # 统一 CLI 入口（参数解析、看板与命令分发）
 ├── requirements.txt                # 依赖清单
 ├── config/
 │   └── sources.yaml                # 信号源生命周期配置 (active / quarantined / disabled)
 ├── core/
-│   ├── cli/
-│   │   ├── parser.py               # CLI 参数定义
-│   │   ├── inspect.py              # 只读看板与报告输出处理器
-│   │   └── commands.py             # 核心管线子命令处理器
 │   ├── common/
 │   │   ├── config.py               # 路径、环境变量、数据源配置加载
 │   │   ├── schema.py               # Pydantic 契约与全局状态常量/枚举
-│   │   ├── http.py                 # 共享 HttpClient（限速/重试/连接池）与 HTML 清洗
-│   │   ├── llm.py                  # 生成式 LLM 结构化 JSON 重试调用封装
-│   │   └── decision.py             # 阿里云 System One (decision-model-preview) 协议客户端
+│   │   └── clients.py              # 共享 HttpClient + HTML 清洗 + LLM 重试封装 + SystemOne 协议客户端
 │   ├── storage/
-│   │   ├── database.py             # SQLite WAL 连接管理、建表与幂等迁移
-│   │   ├── vectors.py              # Float32 BLOB 向量存取与内存余弦点积检索
-│   │   ├── signals.py              # 信号表持久化仓储
-│   │   ├── clusters.py             # 需求簇状态机与旧簇归档仓储
-│   │   ├── feedback.py             # 评估、记忆、遥测与看板仓储
-│   │   └── repository.py           # 统一 RadarRepository 门面（Facade）
+│   │   ├── database.py             # SQLite WAL 连接/迁移 + Float32 VectorStore
+│   │   └── repository.py           # 统一 RadarRepository（信号/聚类/评估/记忆/遥测一站式仓储）
 │   ├── collect/
-│   │   ├── enricher.py             # ThreadReply 统一格式编排与精选 Top-N 深度补抓
-│   │   ├── adapters.py             # 可插拔信号源适配器注册表 (discourse/github_issues/benchmark)
+│   │   ├── adapters.py             # ThreadReply 编排、精选补抓与 Discourse/GitHub/Benchmark 适配器
 │   │   └── screener.py             # Decision Model 高置信分诊 (confidence >= 0.75 防误杀)
 │   ├── cluster/
-│   │   ├── metrics.py              # 纯数学统计（独立作者数、时间动量、回复密度、优先级分）
-│   │   └── clusterer.py            # 向量缓存、Ward 聚类、质心 ID 继承、旧簇归档、噪点屏蔽
+│   │   └── clusterer.py            # 纯数学统计、向量缓存、Ward 聚类、质心 ID 继承与旧簇归档
 │   ├── evaluate/
 │   │   ├── plugins.py              # YAML 插件加载、半衰期衰减、相似规则强化与审计日志
 │   │   └── evaluator.py            # 双轨正交并发评估、短板乘法公式、黄金回归校验

@@ -73,21 +73,20 @@
 
 ## 4. 目录结构与模块职责
 
-详见工程规范 [ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md)，全项目按单向依赖收敛为 4 个业务阶段 + 3 个基础支撑包，所有核心模块严格控制在 300 行以内：
+详见工程规范 [ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md)，全项目按单向依赖与高内聚原则收敛为 4 个业务阶段 + 2 个基础支撑包（共 12 个核心模块，单文件上限 1000 行，无冗余透传壳文件）：
 
 ```text
 market_radar/
-├── run.py                          # 薄 CLI 启动入口 (46 行)
-├── requirements.txt                # Python 依赖清单
+├── run.py                          # 统一 CLI 入口（参数解析、看板与命令分发）
+├── requirements.txt                # 依赖清单
 ├── .env.example                    # 环境变量配置模板
 ├── config/
 │   └── sources.yaml                # 信号源生命周期配置 (active / quarantined / disabled)
 ├── core/
-│   ├── cli/                        # CLI 参数解析 (parser.py)、看板输出 (inspect.py)、管线调度 (commands.py)
-│   ├── common/                     # 基础设施：config.py / schema.py / http.py / llm.py / decision.py
-│   ├── storage/                    # 数据层：database.py / vectors.py / signals.py / clusters.py / feedback.py / repository.py
-│   ├── collect/                    # 阶段 1：adapters.py / screener.py (高置信>=0.75) / enricher.py (精准补抓)
-│   ├── cluster/                    # 阶段 2：metrics.py (零正则纯数学) / clusterer.py (纯净聚类 + 旧簇归档)
+│   ├── common/                     # 基础设施：config.py / schema.py / clients.py (HTTP + LLM + SystemOne)
+│   ├── storage/                    # 数据层：database.py (SQLite + VectorStore) / repository.py (统一仓储)
+│   ├── collect/                    # 阶段 1：adapters.py (采集与精准补抓) / screener.py (高置信>=0.75 分诊)
+│   ├── cluster/                    # 阶段 2：clusterer.py (零正则纯数学指标 + 纯净聚类 + 旧簇归档)
 │   ├── evaluate/                   # 阶段 3：plugins.py (半衰期插件存储) / evaluator.py (双轨正交并发评估)
 │   └── evolve/                     # 阶段 4：reflector.py (人工纠偏、外部标杆与 L5 现金流反哺)
 ├── plugins/

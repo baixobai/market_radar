@@ -6,18 +6,21 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from core.cluster.metrics import (
+from core.cluster.clusterer import (
     compute_commercial_score,
     compute_priority_score,
     compute_velocity,
     count_unique_authors,
 )
-from core.collect.adapters import fetch_discourse, fetch_github_issues
-from core.collect.enricher import ThreadReply, format_enriched_content
+from core.collect.adapters import (
+    ThreadReply,
+    fetch_discourse,
+    fetch_github_issues,
+    format_enriched_content,
+)
 from core.collect.screener import SignalScreener, resolve_screening_decision
+from core.common.clients import HeuristicDecisionBackend, clean_html_to_text
 from core.common.config import load_sources_config
-from core.common.decision import HeuristicDecisionBackend
-from core.common.http import clean_html_to_text
 from core.common.schema import SignalType, SourceStatus
 from core.storage.repository import RadarRepository
 

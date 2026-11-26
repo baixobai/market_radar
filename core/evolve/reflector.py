@@ -8,7 +8,7 @@ from openai import OpenAI
 
 from core.cluster.clusterer import SemanticClusterer
 from core.collect.adapters import create_manual_benchmark
-from core.common.llm import call_structured_llm
+from core.common.clients import call_structured_llm
 from core.common.schema import (
     BenchmarkAnalysis,
     ClusterStatus,

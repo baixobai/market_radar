@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from core.cli.parser import build_parser
 from core.cluster.clusterer import SemanticClusterer
 from core.common.config import PLUGINS_DIR
 from core.common.schema import ClusterStatus, SignalType, TelemetryOutcome, VerdictStatus
@@ -18,6 +17,7 @@ from core.evaluate.evaluator import OrthogonalEvaluator
 from core.evaluate.plugins import PluginStore
 from core.evolve.reflector import ReflectionService
 from core.storage.repository import RadarRepository
+from run import build_parser
 
 
 class FakeOpenAIClient:
