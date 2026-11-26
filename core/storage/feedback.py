@@ -12,7 +12,7 @@ from core.common.schema import (
     TelemetryOutcome,
     VerdictStatus,
 )
-from core.storage.cluster_store import ClusterStore
+from core.storage.clusters import ClusterStore
 from core.storage.database import utc_now
 from core.storage.vectors import VectorStore
 

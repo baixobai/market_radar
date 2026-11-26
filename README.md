@@ -84,8 +84,8 @@ market_radar/
 │   └── sources.yaml                # 信号源生命周期配置 (active / quarantined / disabled)
 ├── core/
 │   ├── cli/                        # CLI 参数解析 (parser.py)、看板输出 (inspect.py)、管线调度 (commands.py)
-│   ├── common/                     # 基础设施：config.py / schema.py / http.py / llm.py / decision_client.py
-│   ├── storage/                    # 数据层：database.py / vectors.py / signal_store.py / cluster_store.py / feedback_store.py / repository.py
+│   ├── common/                     # 基础设施：config.py / schema.py / http.py / llm.py / decision.py
+│   ├── storage/                    # 数据层：database.py / vectors.py / signals.py / clusters.py / feedback.py / repository.py
 │   ├── collect/                    # 阶段 1：adapters.py / screener.py (高置信>=0.75) / enricher.py (精准补抓)
 │   ├── cluster/                    # 阶段 2：metrics.py (零正则纯数学) / clusterer.py (纯净聚类 + 旧簇归档)
 │   ├── evaluate/                   # 阶段 3：plugins.py (半衰期插件存储) / evaluator.py (双轨正交并发评估)
@@ -95,8 +95,7 @@ market_radar/
 │   └── technical/                  # b2b_ops_sidecar.yaml, reverse_engineering.yaml, high_concurrency.yaml
 ├── tests/                          # 离线确定性单测 (test_collect.py / test_closed_loop.py)
 ├── docs/                           # ARCHITECTURE.md & ENGINEERING_STANDARDS.md
-├── data/                           # 运行期数据目录（已加入 .gitignore：radar.db、evolution.jsonl）
-└── archive/                        # 历史原型归档（已加入 .gitignore：v1_prototype/）
+└── data/                           # 运行期数据目录（已加入 .gitignore：radar.db、evolution.jsonl）
 ```
 
 ---

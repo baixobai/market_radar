@@ -55,13 +55,13 @@ market_radar/
 │   │   ├── schema.py               # Pydantic 契约与全局状态常量/枚举
 │   │   ├── http.py                 # 共享 HttpClient（限速/重试/连接池）与 HTML 清洗
 │   │   ├── llm.py                  # 生成式 LLM 结构化 JSON 重试调用封装
-│   │   └── decision_client.py      # 阿里云 System One (decision-model-preview) 协议客户端
+│   │   └── decision.py             # 阿里云 System One (decision-model-preview) 协议客户端
 │   ├── storage/
 │   │   ├── database.py             # SQLite WAL 连接管理、建表与幂等迁移
 │   │   ├── vectors.py              # Float32 BLOB 向量存取与内存余弦点积检索
-│   │   ├── signal_store.py         # 信号表持久化仓储
-│   │   ├── cluster_store.py        # 需求簇状态机与旧簇归档仓储
-│   │   ├── feedback_store.py       # 评估、记忆、遥测与看板仓储
+│   │   ├── signals.py              # 信号表持久化仓储
+│   │   ├── clusters.py             # 需求簇状态机与旧簇归档仓储
+│   │   ├── feedback.py             # 评估、记忆、遥测与看板仓储
 │   │   └── repository.py           # 统一 RadarRepository 门面（Facade）
 │   ├── collect/
 │   │   ├── enricher.py             # ThreadReply 统一格式编排与精选 Top-N 深度补抓

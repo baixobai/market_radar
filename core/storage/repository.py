@@ -6,10 +6,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from core.common.config import DEFAULT_DB_PATH
-from core.storage.cluster_store import ClusterStore
+from core.storage.clusters import ClusterStore
 from core.storage.database import SQLiteDatabase
-from core.storage.feedback_store import FeedbackStore
-from core.storage.signal_store import SignalStore
+from core.storage.feedback import FeedbackStore
+from core.storage.signals import SignalStore
 from core.storage.vectors import VectorStore
 
 

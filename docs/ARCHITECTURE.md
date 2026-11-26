@@ -60,8 +60,8 @@ run.py (薄 CLI 入口)
         ├── core/cluster/   (metrics, clusterer)
         ├── core/evaluate/  (plugins, evaluator)
         └── core/evolve/    (reflector)
-              └── core/storage/  (database, vectors, signal_store, cluster_store, feedback_store, repository)
-                    └── core/common/ (config, schema, http, llm, decision_client)
+              └── core/storage/  (database, vectors, signals, clusters, feedback, repository)
+                    └── core/common/ (config, schema, http, llm, decision)
 ```
 
 * `config/sources.yaml`：信号源配置及 `active` / `quarantined`（错误暂缓源）/ `disabled` 生命周期管理。

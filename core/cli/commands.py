@@ -18,7 +18,7 @@ from core.common.config import (
     get_triage_model,
     load_sources_config,
 )
-from core.common.decision_client import DecisionBackend, HeuristicDecisionBackend, SystemOneClient
+from core.common.decision import DecisionBackend, HeuristicDecisionBackend, SystemOneClient
 from core.common.http import HttpClient
 from core.common.schema import SignalEvent, SignalType, SourceStatus
 from core.evaluate.evaluator import OrthogonalEvaluator

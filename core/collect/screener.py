@@ -3,7 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.common.decision_client import DecisionBackend
+from core.common.decision import DecisionBackend
 from core.common.schema import SignalType
 from core.storage.repository import RadarRepository
 

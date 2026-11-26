@@ -16,7 +16,7 @@ from core.collect.adapters import fetch_discourse, fetch_github_issues
 from core.collect.enricher import ThreadReply, format_enriched_content
 from core.collect.screener import SignalScreener, resolve_screening_decision
 from core.common.config import load_sources_config
-from core.common.decision_client import HeuristicDecisionBackend
+from core.common.decision import HeuristicDecisionBackend
 from core.common.http import clean_html_to_text
 from core.common.schema import SignalType, SourceStatus
 from core.storage.repository import RadarRepository
