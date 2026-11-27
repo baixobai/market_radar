@@ -1,0 +1,55 @@
+# Market Radar 国内主动侦察方案配置（小红书三层递进第一版）
+#
+# 三层侦察逻辑（按“钱味浓度从高到低”递进）：
+#   - layer1_paid_demand         : 付费求助与真实买单信号（有人直接喊求工具/多少钱/找人写）
+#   - layer2_competitor_pain     : 已卖竞品吐槽与平替截胡（已有付费闭环，但卡在API限制/贵/难用/不稳定）
+#   - layer3_workflow_bottleneck : 靠软件挣钱人群的结构性底层卡点（闭源桌面端/本地导出/批量处理/跨软件孤岛）
+#
+# 安全与节流约定：
+#   - 默认走 Agent-Reach 的 xiaohongshu 只读通道（底层 OpenCLI + CloakBrowser）
+#   - interval_sec >= 12，配合 Agent-Reach 自身 10s 同平台节流，脉冲式低频采样
+
+plans:
+  xhs_cn_v1:
+    display_name: "小红书国内三层主动侦察（v1：逆向/底层寄生安全区）"
+    ecosystem: xhs_cn
+    adapter: xiaohongshu
+    default_comm_plugin: cn_cashflow
+    default_tech_plugin: cn_local_moat
+    interval_sec: 12.0
+    limit_per_query: 8
+    enrich_top_n: 20
+    max_replies: 8
+    layers:
+      layer1_paid_demand:
+        label: "L1_付费求助与买单标杆"
+        description: "直接寻找有人愿意掏钱求购、或评论区密集问价/求链接的现成工具标杆"
+        queries:
+          - "求推荐 批量导出 工具 付费"
+          - "有没有 软件 自动整理 本地文件 求链接"
+          - "自己写了个 小工具 批量处理 效率"
+          - "求一个 软件 代替 手动 重复点击"
+          - "花钱买 效率工具 拯救 电商运营"
+          - "求大神 写脚本 批量 自动化"
+
+      layer2_competitor_pain:
+        label: "L2_已卖竞品吐槽与平替截胡"
+        description: "锁定已被验证赚钱、但因收费太贵/导出受限/不稳定而被老客吐槽的商用软件或插件"
+        queries:
+          - "太贵了 平替 本地 软件 导出"
+          - "影刀 八爪鱼 避坑 难用 替代"
+          - "剪映 导出 限制 批量 崩溃 替代"
+          - "CAD 批量 插件 避坑 卡死"
+          - "财务 对账 软件 导出 麻烦 替代"
+          - "跨境 电商 ERP 导出 限制 太贵"
+
+      layer3_workflow_bottleneck:
+        label: "L3_靠软件挣钱人群的底层卡点"
+        description: "聚焦电商、剪辑、设计、财税、外贸、工程等高频商业宿主下的结构性本地痛点"
+        queries:
+          - "千牛 拼多多 抖店 订单 批量导出 崩溃"
+          - "剪映 草稿 工程 批量 字幕 导出"
+          - "PS PR 达芬奇 批量 渲染 导出 卡死"
+          - "Excel WPS 十万行 卡死 拆分 合并"
+          - "企业微信 飞书 钉钉 聊天记录 本地 备份 导出"
+          - "本地 素材 库 管理 检索 太慢 崩溃"

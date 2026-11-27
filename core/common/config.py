@@ -18,6 +18,7 @@ PLUGINS_DIR = PROJECT_ROOT / "plugins"
 DEFAULT_DB_PATH = DATA_DIR / "radar.db"
 DEFAULT_AUDIT_LOG_PATH = DATA_DIR / "evolution.jsonl"
 DEFAULT_SOURCES_PATH = CONFIG_DIR / "sources.yaml"
+DEFAULT_PROBES_PATH = CONFIG_DIR / "probes.yaml"
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_SYSTEMONE_URL = (
     "https://llm-lvt68ir6yumlm8f8.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone"
@@ -95,3 +96,13 @@ def load_sources_config(
         return normalized
     allowed_statuses = {status.lower() for status in statuses}
     return [entry for entry in normalized if entry["status"].lower() in allowed_statuses]
+
+
+def load_probes_config(probes_path: Path = DEFAULT_PROBES_PATH) -> Dict[str, Dict[str, Any]]:
+    """加载外部主动侦察方案配置（如小红书三层主动侦察计划）。"""
+    if not probes_path.exists():
+        return {}
+    with open(probes_path, "r", encoding="utf-8") as handle:
+        config_data = yaml.safe_load(handle) or {}
+    raw_plans = config_data.get("plans") or {}
+    return {str(plan_name): dict(plan_body) for plan_name, plan_body in raw_plans.items() if isinstance(plan_body, dict)}

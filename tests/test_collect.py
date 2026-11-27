@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -14,15 +15,20 @@ from core.cluster.clusterer import (
 )
 from core.collect.adapters import (
     ThreadReply,
+    download_xiaohongshu_media,
     fetch_discourse,
     fetch_github_issues,
+    fetch_xiaohongshu_search,
     format_enriched_content,
+    parse_chinese_count,
 )
 from core.collect.screener import SignalScreener, resolve_screening_decision
 from core.common.clients import HeuristicDecisionBackend, clean_html_to_text
-from core.common.config import load_sources_config
+from core.common.config import load_probes_config, load_sources_config
 from core.common.schema import SignalType, SourceStatus
+from core.evaluate.plugins import PluginStore
 from core.storage.repository import RadarRepository
+from run import build_parser
 
 
 class FakeHttpClient:
@@ -212,6 +218,115 @@ class TestCollectAndMetrics(unittest.TestCase):
         low_comm = compute_commercial_score(stale, unique_authors=2)
         self.assertGreater(high_comm, low_comm * 2)
         self.assertGreater(compute_priority_score(high_comm, 500.0, 80.0), compute_priority_score(low_comm, 1200.0, 80.0))
+
+    def test_xiaohongshu_three_layer_probe_config_and_plugins(self) -> None:
+        plans = load_probes_config()
+        self.assertIn("xhs_cn_v1", plans)
+        plan = plans["xhs_cn_v1"]
+        self.assertEqual(plan["ecosystem"], "xhs_cn")
+        self.assertEqual(plan["adapter"], "xiaohongshu")
+        layers = plan["layers"]
+        self.assertEqual(
+            set(layers.keys()),
+            {"layer1_paid_demand", "layer2_competitor_pain", "layer3_workflow_bottleneck"},
+        )
+        for layer_cfg in layers.values():
+            self.assertGreaterEqual(len(layer_cfg["queries"]), 4)
+
+        plugin_store = PluginStore()
+        comm_plugin = plugin_store.load_plugin("commercial", "cn_cashflow")
+        tech_plugin = plugin_store.load_plugin("technical", "cn_local_moat")
+        self.assertIn("小红书", comm_plugin["display_name"])
+        self.assertIn("合规", tech_plugin["display_name"])
+
+        parsed = build_parser().parse_args(["probe", "--plan", "xhs_cn_v1", "--layer", "layer1_paid_demand"])
+        self.assertEqual(parsed.cmd, "probe")
+        self.assertEqual(parsed.layer, "layer1_paid_demand")
+
+    def test_xiaohongshu_adapter_parses_agent_reach_and_enriches_comments(self) -> None:
+        self.assertEqual(parse_chinese_count("1.2万"), 12000)
+        self.assertEqual(parse_chinese_count("350+"), 350)
+        self.assertEqual(parse_chinese_count("2.5k"), 2500)
+
+        note_url = "https://www.xiaohongshu.com/explore/67a1b2c3d4?xsec_token=tok123"
+        executed_commands: list[list[str]] = []
+
+        def fake_runner(command, timeout_sec):
+            executed_commands.append(list(command))
+            if command[:3] == ["agent-reach", "xiaohongshu", "search"]:
+                return 0, json.dumps({
+                    "ok": True,
+                    "result": [{
+                        "title": "剪映草稿批量导出字幕工具求推荐",
+                        "author": "clip_studio",
+                        "url": note_url,
+                        "likes": "1.2万",
+                        "collects": "3.4千",
+                        "comments": "88",
+                    }],
+                }, ensure_ascii=False), ""
+            if command[:3] == ["agent-reach", "xiaohongshu", "read"]:
+                return 0, json.dumps({
+                    "ok": True,
+                    "result": [{
+                        "title": "剪映草稿批量导出字幕工具求推荐",
+                        "desc": "每天剪 30 条带货视频，手动一条条导字幕快疯了，有稳定本地软件愿意付费买断。",
+                        "author": "clip_studio",
+                        "tags": ["剪映", "效率工具"],
+                    }],
+                }, ensure_ascii=False), ""
+            if command[:3] == ["agent-reach", "xiaohongshu", "comments"]:
+                return 0, json.dumps({
+                    "ok": True,
+                    "result": [{
+                        "author": "seller_a",
+                        "likes": "42",
+                        "content": "同求！之前买过某月费插件 99 一月动不动报错，有本地离线版 199 买断我直接冲",
+                        "replies": [
+                            {"author": "seller_b", "likes": 15, "content": "蹲一个，我们工作室 6 台机子都需要"},
+                        ],
+                    }],
+                }, ensure_ascii=False), ""
+            if command[:3] == ["opencli", "xiaohongshu", "download"]:
+                return 0, "downloaded 3 images", ""
+            return 1, "", "unexpected command"
+
+        events = fetch_xiaohongshu_search(
+            ecosystem="xhs_cn",
+            queries=["剪映 批量 导出", "剪映 字幕 工具"],
+            layer_label="L1_付费求助与买单标杆",
+            limit_per_query=5,
+            interval_sec=0.0,
+            enrich_top_n=2,
+            max_replies=4,
+            command_runner=fake_runner,
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].signal_type, SignalType.RAW.value)
+        self.assertEqual(events[0].author_hint, "clip_studio")
+        self.assertEqual(events[0].replies, 88)
+        self.assertEqual(events[0].likes, 15400)
+        self.assertIn("[侦察层:L1_付费求助与买单标杆", events[0].content)
+        self.assertIn("[赞:42|@seller_a]", events[0].content)
+        self.assertIn("[楼中楼] 蹲一个", events[0].content)
+
+        ok, msg = download_xiaohongshu_media(note_url, self.tmp_dir / "media", command_runner=fake_runner)
+        self.assertTrue(ok)
+        self.assertIn("downloaded", msg)
+
+        def need_login_runner(command, timeout_sec):
+            return 1, json.dumps({
+                "ok": False,
+                "error": {"code": "NEED_LOGIN", "message": "Login required", "hint": "agent-reach login xiaohongshu"},
+            }), ""
+
+        empty_events = fetch_xiaohongshu_search(
+            ecosystem="xhs_cn",
+            queries=["词1", "词2"],
+            interval_sec=0.0,
+            command_runner=need_login_runner,
+        )
+        self.assertEqual(empty_events, [])
 
 
 if __name__ == "__main__":

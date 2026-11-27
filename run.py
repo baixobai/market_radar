@@ -15,6 +15,7 @@ from core.common.config import (
     get_openai_client,
     get_systemone_url,
     get_triage_model,
+    load_probes_config,
     load_sources_config,
 )
 from core.common.schema import SignalEvent, SignalType, SourceStatus, VerdictStatus
@@ -58,6 +59,23 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--force-enrich", action="store_true", help="忽略本地已有正文，强制重新补抓")
     ingest_parser.add_argument("--skip-screen", action="store_true", help="仅抓取列表入库，跳过 Decision Model 分诊")
     ingest_parser.add_argument("--workers", type=int, default=3, help="决策分诊并发线程数 (默认 3，防 429 限流)")
+
+    probe_parser = subparsers.add_parser(
+        "probe",
+        help="阶段 1（主动侦察）：按三层策略主动检索大平台（如小红书），自动分诊并补抓高潜正文与评论",
+    )
+    probe_parser.add_argument("--list", action="store_true", help="查看 config/probes.yaml 中的全部主动侦察方案")
+    probe_parser.add_argument("--plan", default="xhs_cn_v1", help="主动侦察方案名 (默认 xhs_cn_v1)")
+    probe_parser.add_argument("--layer", default="all", help="仅跑指定层 (如 layer1_paid_demand) 或 all")
+    probe_parser.add_argument("--query", action="append", dest="custom_queries", help="临时指定检索词（可重复传入）")
+    probe_parser.add_argument("--ecosystem", default="", help="覆盖默认生态名")
+    probe_parser.add_argument("--limit", type=int, default=0, help="每个检索词返回条数上限（0=使用方案默认）")
+    probe_parser.add_argument("--interval", type=float, default=-1.0, help="检索词间隔秒数（<0=使用方案默认）")
+    probe_parser.add_argument("--enrich-top", type=int, default=-1, help="分诊后精准补抓条数（<0=使用方案默认）")
+    probe_parser.add_argument("--force-enrich", action="store_true", help="忽略本地已有正文，强制重新补抓")
+    probe_parser.add_argument("--skip-screen", action="store_true", help="仅抓取列表入库，跳过 Decision Model 分诊")
+    probe_parser.add_argument("--heuristic-only", action="store_true", help="使用离线启发式兜底分诊")
+    probe_parser.add_argument("--workers", type=int, default=3, help="决策分诊并发线程数")
 
     screen_parser = subparsers.add_parser("screen", help="对已有信号执行/重跑 Decision Model 高置信分诊")
     screen_parser.add_argument("--ecosystem", required=True)
@@ -208,14 +226,21 @@ def print_evaluation_report(
 
 # ==================== 四阶段核心命令处理器 ====================
 
-def _enrich_screened_pain_signals(
+def _enrich_screened_signals(
     repository: RadarRepository,
     ecosystem: str,
     source_budgets: Dict[str, int],
     max_replies: int,
     force_enrich: bool,
+    signal_types: tuple[str, ...] = (SignalType.PAIN.value,),
 ) -> int:
-    pain_rows = repository.list_signals_by_type(ecosystem, SignalType.PAIN.value)
+    selected_rows: List[Dict[str, Any]] = []
+    for signal_type in signal_types:
+        selected_rows.extend(repository.list_signals_by_type(ecosystem, signal_type))
+    selected_rows.sort(
+        key=lambda row: (float(row.get("triage_score") or 0.0), int(row.get("replies") or 0), int(row.get("views") or 0)),
+        reverse=True,
+    )
     skip_ids: Set[str] = set() if force_enrich else repository.get_enriched_signal_ids(ecosystem)
     http_client = HttpClient(min_interval_sec=0.35)
     total_enriched = 0
@@ -239,7 +264,7 @@ def _enrich_screened_pain_signals(
                 created_at=row["created_at"],
                 signal_type=row["signal_type"],
             )
-            for row in pain_rows
+            for row in selected_rows
             if row["source"] == source_name
         ]
         enriched = enrich_top_signals(
@@ -255,8 +280,25 @@ def _enrich_screened_pain_signals(
             if event.signal_id not in skip_ids and len(event.content) >= 120:
                 repository.update_signal_content(event.signal_id, event.content, event.author_hint)
         total_enriched += enriched
-        print(f"  [Targeted Enrich] {ecosystem}/{source_name}: 精准补抓高潜 PAIN 正文+高赞回复 {enriched} 条")
+        print(f"  [Targeted Enrich] {ecosystem}/{source_name}: 精准补抓高潜正文+高赞评论 {enriched} 条")
     return total_enriched
+
+
+def _enrich_screened_pain_signals(
+    repository: RadarRepository,
+    ecosystem: str,
+    source_budgets: Dict[str, int],
+    max_replies: int,
+    force_enrich: bool,
+) -> int:
+    return _enrich_screened_signals(
+        repository=repository,
+        ecosystem=ecosystem,
+        source_budgets=source_budgets,
+        max_replies=max_replies,
+        force_enrich=force_enrich,
+        signal_types=(SignalType.PAIN.value,),
+    )
 
 
 def handle_ingest(args: argparse.Namespace, repository: RadarRepository) -> None:
@@ -312,6 +354,115 @@ def handle_ingest(args: argparse.Namespace, repository: RadarRepository) -> None
                 f"分布={summary['counts']} | 均延迟={summary['avg_latency_ms']}ms"
             )
             _enrich_screened_pain_signals(repository, ecosystem, budgets, max_replies, args.force_enrich)
+
+
+def _print_probe_plans(plans: Dict[str, Dict[str, Any]]) -> None:
+    if not plans:
+        print("[Probe] config/probes.yaml 中暂无主动侦察方案。")
+        return
+    for plan_name, plan in plans.items():
+        print(
+            f"\n=== [{plan_name}] {plan.get('display_name', '')} ===\n"
+            f"  生态={plan.get('ecosystem')} | 适配器={plan.get('adapter')} | "
+            f"推荐插件={plan.get('default_comm_plugin')} + {plan.get('default_tech_plugin')}"
+        )
+        for layer_key, layer_cfg in (plan.get("layers") or {}).items():
+            queries = layer_cfg.get("queries") or []
+            print(f"  - {layer_key} ({layer_cfg.get('label', layer_key)}, {len(queries)} 词): {layer_cfg.get('description', '')}")
+
+
+def _print_probe_highlights(repository: RadarRepository, ecosystem: str) -> None:
+    for signal_type, heading in (
+        (SignalType.COMPETITOR_BENCHMARK.value, "L1/L2 竞品与收费标杆信号 (Top 5)"),
+        (SignalType.BUDGET_DEMAND.value, "L1 明确预算/求定制信号 (Top 5)"),
+        (SignalType.PAIN.value, "高潜痛点待聚类信号 (Top 5)"),
+    ):
+        items = repository.list_signals_by_type(ecosystem, signal_type, limit=5)
+        if not items:
+            continue
+        print(f"\n  === {heading} ===")
+        for item in items:
+            print(
+                f"    - [分诊分:{item['triage_score']}|赞:{item['likes']}|评:{item['replies']}] "
+                f"@{item['author_hint'] or 'unknown'} | {item['title'][:64]}"
+            )
+
+
+def _resolve_probe_layers(plan: Dict[str, Any], args: argparse.Namespace) -> List[tuple[str, List[str]]]:
+    if args.custom_queries:
+        return [("custom", list(args.custom_queries))]
+    layers = plan.get("layers") or {}
+    if args.layer == "all":
+        selected_layers = layers
+    else:
+        if args.layer not in layers:
+            raise ValueError(f"方案 {args.plan} 不含层 {args.layer}，可选: {', '.join(layers.keys())}")
+        selected_layers = {args.layer: layers[args.layer]}
+    return [
+        (str(layer_cfg.get("label") or layer_key), list(layer_cfg.get("queries") or []))
+        for layer_key, layer_cfg in selected_layers.items()
+    ]
+
+
+def handle_probe(args: argparse.Namespace, repository: RadarRepository) -> None:
+    plans = load_probes_config()
+    if args.list:
+        _print_probe_plans(plans)
+        return
+    plan = plans.get(args.plan)
+    if not plan:
+        raise ValueError(f"未找到主动侦察方案: {args.plan}（可先运行 run.py probe --list 查看）")
+
+    ecosystem = args.ecosystem.strip() or str(plan.get("ecosystem", "xhs_cn"))
+    adapter_name = str(plan.get("adapter", "xiaohongshu"))
+    adapter_fn = ADAPTER_REGISTRY.get(adapter_name)
+    if not adapter_fn:
+        raise ValueError(f"未知主动侦察适配器: {adapter_name}")
+
+    limit_per_query = args.limit if args.limit > 0 else int(plan.get("limit_per_query", 8))
+    interval_sec = args.interval if args.interval >= 0 else float(plan.get("interval_sec", 12.0))
+    enrich_budget = args.enrich_top if args.enrich_top >= 0 else int(plan.get("enrich_top_n", 20))
+    max_replies = int(plan.get("max_replies", 8))
+
+    total_fetched = 0
+    for layer_label, queries in _resolve_probe_layers(plan, args):
+        events = adapter_fn(
+            ecosystem=ecosystem,
+            queries=queries,
+            layer_label=layer_label,
+            limit_per_query=limit_per_query,
+            interval_sec=interval_sec,
+            enrich_top_n=0,
+        )
+        new_count = sum(1 for event in events if repository.upsert_signal(event.model_dump()))
+        total_fetched += len(events)
+        print(f"[Probe] [{args.plan}/{layer_label}] {ecosystem}: 拉取 {len(events)} 条，新增 {new_count} 条 (RAW)")
+
+    if total_fetched == 0:
+        print("[Probe] 本轮未拉取到新信号（请检查本地 Agent-Reach 登录态: agent-reach login xiaohongshu）。")
+        return
+
+    if not args.skip_screen:
+        screener = SignalScreener(repository, _build_decision_backend(heuristic_only=args.heuristic_only))
+        summary = screener.screen_ecosystem(ecosystem, force_rescreen=False, max_workers=args.workers)
+        print(f"[Screen] {ecosystem}: 分诊 {summary['processed']} 条 | 分布={summary['counts']} | 均延迟={summary['avg_latency_ms']}ms")
+        _enrich_screened_signals(
+            repository=repository,
+            ecosystem=ecosystem,
+            source_budgets={adapter_name: enrich_budget},
+            max_replies=max_replies,
+            force_enrich=args.force_enrich,
+            signal_types=(SignalType.PAIN.value, SignalType.COMPETITOR_BENCHMARK.value, SignalType.BUDGET_DEMAND.value),
+        )
+        _print_probe_highlights(repository, ecosystem)
+
+    comm_plugin = plan.get("default_comm_plugin", "cn_cashflow")
+    tech_plugin = plan.get("default_tech_plugin", "cn_local_moat")
+    print(
+        f"\n[Next] 下一步聚类与双轨盲测：\n"
+        f"  python run.py cluster --ecosystem {ecosystem}\n"
+        f"  python run.py eval --ecosystem {ecosystem} --top 8 --comm-plugin {comm_plugin} --tech-plugin {tech_plugin}"
+    )
 
 
 def handle_screen(args: argparse.Namespace, repository: RadarRepository) -> None:
@@ -435,6 +586,8 @@ def main() -> None:
             handle_status(repository)
         elif args.cmd == "ingest":
             handle_ingest(args, repository)
+        elif args.cmd == "probe":
+            handle_probe(args, repository)
         elif args.cmd == "screen":
             handle_screen(args, repository)
         elif args.cmd == "cluster":

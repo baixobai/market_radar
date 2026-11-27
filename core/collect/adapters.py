@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import subprocess
+import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from core.common.clients import HttpClient, clean_html_to_text
 from core.common.schema import SignalEvent, SignalType
@@ -354,3 +358,286 @@ def create_manual_benchmark(ecosystem: str, title: str, content: str, url: str =
             signal_type=SignalType.BENCHMARK.value,
         )
     ]
+
+
+# ==================== 小红书主动侦察适配器 (Agent-Reach / OpenCLI) ====================
+
+CommandResult = Tuple[int, str, str]
+CommandRunner = Callable[[Sequence[str], int], CommandResult]
+
+
+def default_command_runner(command: Sequence[str], timeout_sec: int = 75) -> CommandResult:
+    """默认子进程执行器，封装外部 CLI 调用并隔离超时与缺失异常。"""
+    try:
+        completed = subprocess.run(
+            list(command),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+        return completed.returncode, completed.stdout, completed.stderr
+    except FileNotFoundError:
+        return 127, "", f"未找到命令: {command[0]}（请先在本地安装 Agent-Reach / OpenCLI）"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"命令执行超时({timeout_sec}s): {' '.join(command)}"
+
+
+def parse_chinese_count(raw_value: Any) -> int:
+    """将小红书常见中文互动量（如 '1.2万'、'350+'、'1.5k'）解析为整数。"""
+    if isinstance(raw_value, bool) or raw_value is None:
+        return 0
+    if isinstance(raw_value, (int, float)):
+        return max(0, int(round(raw_value)))
+    text = str(raw_value).strip().lower().replace(",", "").replace("+", "")
+    if not text:
+        return 0
+    multiplier = 1.0
+    if text.endswith("万") or text.endswith("w"):
+        multiplier, text = 10000.0, text[:-1]
+    elif text.endswith("千") or text.endswith("k"):
+        multiplier, text = 1000.0, text[:-1]
+    match = re.search(r"\d+(?:\.\d+)?", text)
+    return max(0, int(round(float(match.group(0)) * multiplier))) if match else 0
+
+
+def extract_xiaohongshu_note_key(url: str, fallback_id: str = "") -> str:
+    """从带 xsec_token 的小红书链接提取稳定 note_id，用于跨检索词去重。"""
+    match = re.search(r"/(?:explore|search_result|discovery/item)/([A-Za-z0-9_-]+)", url or "")
+    if match:
+        return match.group(1)
+    return fallback_id.strip() or (url or "").strip()
+
+
+def run_agent_reach_json(
+    args: Sequence[str],
+    command_runner: Optional[CommandRunner] = None,
+    binary: str = "agent-reach",
+    timeout_sec: int = 75,
+) -> Tuple[Optional[Any], str]:
+    """执行 Agent-Reach 1.6+ 命令并解析单行 JSON 响应信封，返回 (result, error_message)。"""
+    runner = command_runner or default_command_runner
+    returncode, stdout_text, stderr_text = runner([binary, *args], timeout_sec)
+    payload: Optional[Dict[str, Any]] = None
+    for line in reversed((stdout_text or "").splitlines()):
+        stripped = line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    payload = parsed
+                    break
+            except json.JSONDecodeError:
+                continue
+
+    if payload is None:
+        detail = (stderr_text or stdout_text or f"exit={returncode}").strip()[:240]
+        return None, detail
+    if payload.get("ok") is True:
+        return payload.get("result"), ""
+
+    error_obj = payload.get("error") or {}
+    code = error_obj.get("code", "UNKNOWN")
+    message = error_obj.get("message") or str(error_obj)
+    hint = error_obj.get("hint") or ""
+    combined = f"[{code}] {message}" + (f" | 建议: {hint}" if hint else "")
+    return None, combined.strip()
+
+
+def _unwrap_agent_reach_items(result: Any) -> List[Dict[str, Any]]:
+    if isinstance(result, list):
+        return [item for item in result if isinstance(item, dict)]
+    if isinstance(result, dict):
+        for key in ("items", "notes", "comments", "data", "results"):
+            candidate = result.get(key)
+            if isinstance(candidate, list):
+                return [item for item in candidate if isinstance(item, dict)]
+        return [result]
+    return []
+
+
+def _parse_xiaohongshu_replies(raw_comments: Sequence[Dict[str, Any]]) -> List[ThreadReply]:
+    replies: List[ThreadReply] = []
+    for comment in raw_comments:
+        author = str(comment.get("author") or comment.get("nickname") or comment.get("user") or "user")
+        likes = parse_chinese_count(comment.get("likes") or comment.get("like_count") or 0)
+        text = str(comment.get("content") or comment.get("text") or "").strip()
+        if text:
+            replies.append(ThreadReply(author=author, likes=likes, text=text))
+        nested = comment.get("replies") or comment.get("sub_comments") or []
+        if isinstance(nested, list):
+            for child in nested:
+                if not isinstance(child, dict):
+                    continue
+                child_text = str(child.get("content") or child.get("text") or "").strip()
+                if child_text:
+                    replies.append(
+                        ThreadReply(
+                            author=str(child.get("author") or child.get("nickname") or "user"),
+                            likes=parse_chinese_count(child.get("likes") or child.get("like_count") or 0),
+                            text=f"[楼中楼] {child_text}",
+                        )
+                    )
+    return replies
+
+
+def _build_xiaohongshu_event(
+    item: Dict[str, Any],
+    ecosystem: str,
+    layer_label: str,
+    query: str,
+) -> Optional[SignalEvent]:
+    url = str(item.get("url") or item.get("link") or item.get("note_url") or "").strip()
+    title = str(item.get("title") or item.get("desc") or "").strip()
+    raw_id = str(item.get("note_id") or item.get("id") or "")
+    note_key = extract_xiaohongshu_note_key(url, raw_id)
+    if not note_key or not title:
+        return None
+
+    likes = parse_chinese_count(item.get("likes") or item.get("liked_count") or 0)
+    collects = parse_chinese_count(item.get("collects") or item.get("collected_count") or 0)
+    comments = parse_chinese_count(item.get("comments") or item.get("comment_count") or 0)
+    estimated_views = max(likes * 15 + collects * 25 + comments * 40, 100)
+    prefix = f"[侦察层:{layer_label} | 检索词:{query}]" if layer_label else f"[检索词:{query}]"
+    snippet = clean_html_to_text(str(item.get("desc") or item.get("content") or ""))
+    content = f"{prefix} {snippet}".strip()
+
+    return SignalEvent(
+        signal_id=build_signal_id(f"xhs_{ecosystem.lower()}", note_key),
+        source="xiaohongshu",
+        ecosystem=ecosystem,
+        author_hint=str(item.get("author") or item.get("nickname") or item.get("user") or "").strip(),
+        title=title[:200],
+        content=content,
+        url=url,
+        views=estimated_views,
+        replies=comments,
+        likes=likes + collects,
+        created_at=str(item.get("created_at") or item.get("time") or ""),
+        signal_type=SignalType.RAW.value,
+    )
+
+
+@register_enricher("xiaohongshu")
+def fetch_xiaohongshu_detail(
+    event: SignalEvent,
+    http_client: Optional[HttpClient] = None,
+    command_runner: Optional[CommandRunner] = None,
+    comments_limit: int = 25,
+) -> Tuple[str, List[ThreadReply]]:
+    """通过 Agent-Reach 拉取小红书笔记完整正文、标签与前 N 条评论（含楼中楼）。"""
+    del http_client
+    if not event.url:
+        return event.content, []
+
+    read_result, read_error = run_agent_reach_json(
+        ["xiaohongshu", "read", event.url],
+        command_runner=command_runner,
+    )
+    body_parts: List[str] = []
+    if read_error:
+        print(f"  [Enrich:xiaohongshu] 读正文跳过 {event.signal_id}: {read_error}")
+    else:
+        notes = _unwrap_agent_reach_items(read_result)
+        if notes:
+            note = notes[0]
+            if not event.author_hint and note.get("author"):
+                event.author_hint = str(note["author"]).strip()
+            desc = str(note.get("desc") or note.get("content") or note.get("body") or "").strip()
+            tags = note.get("tags") or []
+            tag_text = " ".join(f"#{str(tag).lstrip('#')}" for tag in tags) if isinstance(tags, list) else str(tags)
+            if event.content.startswith("[侦察层:") or event.content.startswith("[检索词:"):
+                body_parts.append(event.content.split("]", 1)[0] + "]")
+            if desc:
+                body_parts.append(desc)
+            if tag_text.strip():
+                body_parts.append(f"标签: {tag_text.strip()}")
+
+    comments_result, comments_error = run_agent_reach_json(
+        ["xiaohongshu", "comments", event.url, "--limit", str(max(1, min(50, comments_limit)))],
+        command_runner=command_runner,
+    )
+    replies: List[ThreadReply] = []
+    if comments_error:
+        print(f"  [Enrich:xiaohongshu] 读评论跳过 {event.signal_id}: {comments_error}")
+    else:
+        replies = _parse_xiaohongshu_replies(_unwrap_agent_reach_items(comments_result))
+
+    merged_body = "\n".join(part for part in body_parts if part).strip() or event.content
+    return merged_body, replies
+
+
+@register_adapter("xiaohongshu")
+def fetch_xiaohongshu_search(
+    ecosystem: str,
+    queries: Sequence[str],
+    layer_label: str = "",
+    limit_per_query: int = 8,
+    interval_sec: float = 12.0,
+    enrich_top_n: int = 0,
+    max_replies: int = 8,
+    skip_enrich_ids: Optional[Set[str]] = None,
+    command_runner: Optional[CommandRunner] = None,
+) -> List[SignalEvent]:
+    """基于 Agent-Reach 的小红书主动检索适配器（按检索词低频脉冲采样并按 note_id 去重）。"""
+    events_by_id: Dict[str, SignalEvent] = {}
+    for index, raw_query in enumerate(queries):
+        query = str(raw_query).strip()
+        if not query:
+            continue
+        if index > 0 and interval_sec > 0:
+            time.sleep(interval_sec)
+
+        result, error_message = run_agent_reach_json(
+            ["xiaohongshu", "search", query, "--limit", str(max(1, int(limit_per_query)))],
+            command_runner=command_runner,
+        )
+        if error_message:
+            print(f"  [Adapter:xiaohongshu] 检索 '{query}' 失败: {error_message}")
+            if "NEED_LOGIN" in error_message or "NEED_SETUP" in error_message:
+                break
+            continue
+
+        for item in _unwrap_agent_reach_items(result):
+            event = _build_xiaohongshu_event(item, ecosystem, layer_label, query)
+            if event is None:
+                continue
+            existing = events_by_id.get(event.signal_id)
+            if existing is None or compute_engagement_rank(event) > compute_engagement_rank(existing):
+                events_by_id[event.signal_id] = event
+
+    events = list(events_by_id.values())
+    if enrich_top_n > 0 and events:
+        def detail_fetcher(signal: SignalEvent, client: HttpClient) -> Tuple[str, List[ThreadReply]]:
+            return fetch_xiaohongshu_detail(signal, client, command_runner=command_runner)
+
+        enriched = enrich_top_signals(
+            events=events,
+            detail_fetcher=detail_fetcher,
+            http_client=HttpClient(min_interval_sec=0.1),
+            top_n=enrich_top_n,
+            max_replies=max_replies,
+            skip_ids=skip_enrich_ids,
+        )
+        print(f"  [Adapter:xiaohongshu] {ecosystem}({layer_label or 'custom'}): 列表 {len(events)} 条，深度补抓 {enriched} 条")
+    return events
+
+
+def download_xiaohongshu_media(
+    note_url: str,
+    output_dir: Path,
+    command_runner: Optional[CommandRunner] = None,
+    binary: str = "opencli",
+) -> Tuple[bool, str]:
+    """按需调用 OpenCLI 下载小红书笔记截图/视频到本地目录，供视觉模型或人工复核。"""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    runner = command_runner or default_command_runner
+    returncode, stdout_text, stderr_text = runner(
+        [binary, "xiaohongshu", "download", note_url, "--output", str(output_dir)],
+        120,
+    )
+    if returncode == 0:
+        return True, (stdout_text or f"媒体已下载至 {output_dir}").strip()
+    return False, (stderr_text or stdout_text or f"下载失败(exit={returncode})").strip()
